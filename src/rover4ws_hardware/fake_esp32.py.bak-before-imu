@@ -1,0 +1,67 @@
+#!/usr/bin/env python3
+"""
+Fake ESP32 for testing esp32_bridge.py without the rover: a TCP server that understands the
+firmware's "M<left>,<right>\\n" commands (esp32/bt_rc_car/bt_rc_car.ino) and its 500 ms timeout.
+
+  python3 fake_esp32.py [--port 5000]
+  ros2 run rover4ws_hardware esp32_bridge.py --ros-args -p link:=127.0.0.1:5000
+
+Prints every change of motor state, e.g.  "  1.23 s  L +134  R  +90"  and  "DRIVE TIMEOUT - STOPPED".
+"""
+import argparse
+import re
+import socket
+import time
+
+CMD = re.compile(rb'M(-?\d+),(-?\d+)\r?\n')
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument('--port', type=int, default=5000)
+    ap.add_argument('--duration', type=float, default=0, help='exit after N s (0 = run forever)')
+    args = ap.parse_args()
+    srv = socket.socket()
+    srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    srv.bind(('127.0.0.1', args.port))
+    srv.listen(1)
+    srv.settimeout(0.1)
+    print(f'fake ESP32 listening on 127.0.0.1:{args.port}', flush=True)
+    t0 = time.time()
+    conn, buf = None, b''
+    state, last_cmd, active, n = (0, 0), 0.0, False, 0
+    while not args.duration or time.time() - t0 < args.duration:
+        if conn is None:
+            try:
+                conn, addr = srv.accept()
+                conn.settimeout(0.05)
+                print(f'{time.time() - t0:6.2f} s  drive client connected from {addr[0]}', flush=True)
+            except socket.timeout:
+                pass
+        else:
+            try:
+                data = conn.recv(256)
+                if not data:
+                    print(f'{time.time() - t0:6.2f} s  client disconnected', flush=True)
+                    conn = None
+                buf += data or b''
+            except socket.timeout:
+                pass
+            for m in CMD.finditer(buf):
+                left = max(-255, min(255, int(m.group(1))))
+                right = max(-255, min(255, int(m.group(2))))
+                n += 1
+                last_cmd, active = time.time(), True
+                if (left, right) != state:
+                    state = (left, right)
+                    print(f'{time.time() - t0:6.2f} s  L {left:+4d}  R {right:+4d}', flush=True)
+            if b'\n' in buf:
+                buf = buf[buf.rfind(b'\n') + 1:]
+        if active and time.time() - last_cmd > 0.5:          # firmware's DRIVE_TIMEOUT_MS
+            print(f'{time.time() - t0:6.2f} s  DRIVE TIMEOUT - STOPPED', flush=True)
+            state, active = (0, 0), False
+    print(f'received {n} commands', flush=True)
+
+
+if __name__ == '__main__':
+    main()

@@ -1,0 +1,136 @@
+Panels:
+  - Class: rviz_common/Displays
+    Name: Displays
+  - Class: rviz_common/Tool Properties
+    Name: Tool Properties
+Visualization Manager:
+  Class: ""
+  Displays:
+    - Class: rviz_default_plugins/Grid
+      Name: Grid
+      Enabled: true
+      Cell Size: 1
+      Plane Cell Count: 20
+      Reference Frame: map
+      Color: 100; 100; 100
+    - Class: rviz_default_plugins/Map
+      Name: SLAM map (RTAB-Map)
+      Enabled: true
+      Topic:
+        Value: /map
+        Durability Policy: Transient Local
+        Reliability Policy: Reliable
+      Color Scheme: map
+      Alpha: 0.8
+      Draw Behind: true
+    - Class: rviz_default_plugins/Map
+      Name: Global costmap
+      Enabled: true
+      Topic:
+        Value: /global_costmap/costmap
+      Color Scheme: costmap
+      Alpha: 0.35
+      Draw Behind: false
+    - Class: rviz_default_plugins/Map
+      Name: Local costmap
+      Enabled: true
+      Topic:
+        Value: /local_costmap/costmap
+      Color Scheme: costmap
+      Alpha: 0.5
+    - Class: rviz_default_plugins/RobotModel
+      Name: Rover
+      Enabled: true
+      Description Topic:
+        Value: /robot_description
+      Alpha: 1
+    - Class: rviz_default_plugins/Path
+      Name: Planned path
+      Enabled: true
+      Topic:
+        Value: /plan
+      Color: 25; 120; 255
+      Line Style: Billboards
+      Line Width: 0.04
+    - Class: rviz_default_plugins/PointCloud2
+      Name: Obstacles (camera)
+      Enabled: true
+      Topic:
+        Value: /perception/obstacles
+        Reliability Policy: Best Effort
+      Style: Points
+      Size (Pixels): 3
+      Color Transformer: FlatColor
+      Color: 255; 40; 40
+      Decay Time: 0
+    - Class: rviz_default_plugins/PointCloud2
+      Name: Ground (camera)
+      Enabled: true
+      Topic:
+        Value: /perception/ground
+        Reliability Policy: Best Effort
+      Style: Points
+      Size (Pixels): 1
+      Color Transformer: FlatColor
+      Color: 60; 200; 60
+      Decay Time: 0
+    - Class: rviz_default_plugins/PointCloud2
+      Name: People / vehicles
+      Enabled: true
+      Topic:
+        Value: /perception/dynamic
+        Reliability Policy: Best Effort
+      Style: Points
+      Size (Pixels): 4
+      Color Transformer: FlatColor
+      Color: 255; 140; 0
+    - Class: rviz_default_plugins/MarkerArray
+      Name: Object labels
+      Enabled: true
+      Topic:
+        Value: /perception/object_markers
+    - Class: rviz_default_plugins/Polygon
+      Name: Slow zone
+      Enabled: true
+      Topic:
+        Value: /polygon_slowdown
+      Color: 255; 200; 0
+    - Class: rviz_default_plugins/Polygon
+      Name: Footprint
+      Enabled: true
+      Topic:
+        Value: /local_costmap/published_footprint
+      Color: 0; 200; 255
+    - Class: rviz_default_plugins/Image
+      Name: Camera (objects + distances)
+      Enabled: true
+      Topic:
+        Value: /perception/annotated
+        Reliability Policy: Best Effort
+      Normalize Range: true
+  Enabled: true
+  Global Options:
+    Background Color: 30; 30; 34
+    Fixed Frame: map
+    Frame Rate: 8
+  Tools:
+    - Class: rviz_default_plugins/Interact
+    - Class: rviz_default_plugins/MoveCamera
+    - Class: rviz_default_plugins/Measure
+      Line color: 128; 128; 0
+    - Class: rviz_default_plugins/SetGoal
+      Topic:
+        Value: /goal_pose_rviz
+  Views:
+    Current:
+      Class: rviz_default_plugins/TopDownOrtho
+      Name: Current View
+      Scale: 80
+      X: 1.5
+      Y: 0
+      Target Frame: base_footprint
+Window Geometry:
+  Width: 1360
+  Height: 740
+  Displays:
+    collapsed: false

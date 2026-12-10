@@ -1,0 +1,28 @@
+/orb_slam3:
+  ros__parameters:
+    sensor_type: monocular_imu
+    world_frame_id: map
+    camera_frame_id: camera_optical_frame
+    imu_frame_id: imu_link
+    publish_tf: false
+    image_sync_slop: 0.02
+    tf_lookup_timeout: 10.0
+    trajectory_file: ''
+    camera:
+      fps: 30
+      rgb: true
+    imu:
+      noise_gyro: 0.002
+      noise_acc: 0.017
+      gyro_walk: 0.00001
+      acc_walk: 0.0001
+      frequency: 100.0
+      insert_kfs_when_lost: false
+    orb:
+      n_features: 1200
+      scale_factor: 1.2
+      n_levels: 8
+      ini_th_fast: 20
+      min_th_fast: 7
+    system:
+      th_far_points: 0.0

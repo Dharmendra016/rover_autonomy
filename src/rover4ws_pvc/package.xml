@@ -1,0 +1,19 @@
+<?xml version="1.0"?>
+<package format="3">
+  <name>rover4ws_pvc</name>
+  <version>0.3.0</version>
+  <description>PVC skid-steer rover: one camera -> Depth Anything V2 depth + YOLO objects -> RTAB-Map SLAM -> Nav2 goals</description>
+  <maintainer email="dev@example.com">rover</maintainer>
+  <license>Apache-2.0</license>
+  <buildtool_depend>ament_cmake</buildtool_depend>
+  <exec_depend>rover4ws_hardware</exec_depend>
+  <exec_depend>rover4ws_perception</exec_depend>
+  <exec_depend>rover4ws_description</exec_depend>
+  <exec_depend>rover4ws_navigation</exec_depend>
+  <exec_depend>rtabmap_slam</exec_depend>
+  <exec_depend>rtabmap_odom</exec_depend>
+  <exec_depend>robot_localization</exec_depend>
+  <exec_depend>nav2_bt_navigator</exec_depend>
+  <exec_depend>vision_msgs</exec_depend>
+  <export><build_type>ament_cmake</build_type></export>
+</package>

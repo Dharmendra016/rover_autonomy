@@ -1,0 +1,38 @@
+<!--
+  PVC rover, known-space stack (adapted from vineyard_rover_algorithm navigate_to_pose.xml).
+  Replan at 2 Hz on the shared /local_map (an obstacle that appears ahead gets a new path within
+  ~0.5 s); if a replan fails, keep following the last path (the governor still brakes inside
+  known-free space and spot-turns when the arc is blocked).
+  Recoveries, each followed by a replan: wait 1 s (a person moves), clear the costmaps,
+  back up 0.3 m. No Spin: it failed repeatedly on the real rover (skid-steer slip); the
+  governor's spot turn covers that case.
+-->
+<root main_tree_to_execute="MainTree">
+  <BehaviorTree ID="MainTree">
+    <RecoveryNode number_of_retries="20" name="NavigateRecovery">
+      <PipelineSequence name="NavigateWithReplanning">
+        <RateController hz="2.0">
+          <Fallback name="PlanOrKeepPath">
+            <ComputePathToPose goal="{goal}" path="{path}" planner_id="GridBased"/>
+            <AlwaysSuccess/>
+          </Fallback>
+        </RateController>
+        <RecoveryNode number_of_retries="1" name="FollowPath">
+          <FollowPath path="{path}" controller_id="FollowPath"/>
+          <ClearEntireCostmap name="ClearLocalCostmap" service_name="local_costmap/clear_entirely_local_costmap"/>
+        </RecoveryNode>
+      </PipelineSequence>
+      <ReactiveFallback name="RecoveryFallback">
+        <GoalUpdated/>
+        <RoundRobin name="RecoveryActions">
+          <Wait wait_duration="1"/>
+          <Sequence name="ClearingActions">
+            <ClearEntireCostmap name="ClearLocal" service_name="local_costmap/clear_entirely_local_costmap"/>
+            <ClearEntireCostmap name="ClearGlobal" service_name="global_costmap/clear_entirely_global_costmap"/>
+          </Sequence>
+          <BackUp backup_dist="0.30" backup_speed="0.12"/>
+        </RoundRobin>
+      </ReactiveFallback>
+    </RecoveryNode>
+  </BehaviorTree>
+</root>

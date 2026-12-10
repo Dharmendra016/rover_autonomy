@@ -1,0 +1,7 @@
+cmake_minimum_required(VERSION 3.8)
+project(rover4ws_pvc)
+find_package(ament_cmake REQUIRED)
+install(DIRECTORY launch config behavior_trees rviz DESTINATION share/${PROJECT_NAME})
+file(GLOB _scripts ${CMAKE_CURRENT_SOURCE_DIR}/scripts/*.py)
+install(PROGRAMS ${_scripts} DESTINATION lib/${PROJECT_NAME})
+ament_package()

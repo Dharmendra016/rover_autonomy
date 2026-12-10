@@ -1,0 +1,232 @@
+#!/usr/bin/env python3
+"""
+Robot-centred map with THREE states - occupied / known-free / unknown - in the odom frame.
+Adapted from vineyard_rover_algorithm (local_map_node.py, the ROG-Map idea from SUPER) for the
+PVC rover: no prior row map / RTK part.
+
+  known-free : inside the camera's free-space fan (/perception/freespace) recently
+  occupied   : obstacle points (/perception/obstacles, /perception/dynamic) recently, and not
+               seen free since
+  unknown    : everything else - never assumed free
+
+Why not Nav2's voxel/obstacle layers: they clear with 2-D rays to ground points; from a camera
+looking down over a low obstacle the ray to the floor behind it erases the obstacle. Here a cell
+is cleared only where the camera saw continuous floor up to it.
+
+Free cells expire after `free_decay` s, occupied after `occ_decay` s (and are cleared as soon as
+they are seen free again - newer wins), so walking people leave no permanent ghosts.
+Messages are integrated with the pose at their own stamp (camera latency ~0.45 s).
+
+Published at `publish_hz` as nav_msgs/OccupancyGrid /local_map (odom frame; 0 free, 100 occupied,
+-1 unknown). Nav2's local AND global costmaps read it (StaticLayer), and so does speed_governor:
+planner, controller and governor see the same obstacles.
+"""
+import array
+
+import cv2
+import numpy as np
+import rclpy
+from geometry_msgs.msg import PolygonStamped
+from nav_msgs.msg import OccupancyGrid
+from rclpy.node import Node
+from rclpy.qos import HistoryPolicy, QoSProfile, ReliabilityPolicy
+from sensor_msgs.msg import PointCloud2
+from tf2_ros import Buffer, TransformListener
+
+QOS = QoSProfile(depth=2, reliability=ReliabilityPolicy.BEST_EFFORT, history=HistoryPolicy.KEEP_LAST)
+
+
+def tf_to_mat(tf):
+    t, q = tf.transform.translation, tf.transform.rotation
+    yaw = np.arctan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y * q.y + q.z * q.z))
+    c, s = np.cos(yaw), np.sin(yaw)
+    return np.array([[c, -s, t.x], [s, c, t.y], [0, 0, 1.0]])
+
+
+class LocalMap(Node):
+    def __init__(self):
+        super().__init__('local_map')
+        p = self.declare_parameter
+        p('frame', 'odom')
+        p('base_frame', 'base_footprint')
+        p('size', 20.0)               # m, square, scrolls with the rover
+        p('resolution', 0.05)
+        p('free_decay', 8.0)
+        p('occ_decay', 30.0)          # long: an obstacle under/beside the camera's view must stay
+        p('publish_hz', 10.0)
+        p('mark_range', 4.5)          # m, obstacle points farther than this are not marked
+        # m from the base centre: nearer obstacle points are ignored. The bottom edge of the image
+        # (undistortion margin, ~0.5 m ahead) gave a false cell at the bumper that the camera can
+        # never see again; inside the 0.57 m corner radius it blocked every move incl. spot turns
+        # (real run 2026-12-03 'Optimizer fail to compute path'). Real obstacles are marked from
+        # farther away first and stay in the map while the rover approaches.
+        p('min_mark_range', 0.62)
+        p('min_points_far', 2)        # beyond 2.5 m a cell needs this many points (depth noise)
+        p('body_half_length', 0.44)   # the rover stands here: those cells are free (reversing)
+        p('body_half_width', 0.36)
+        p('tf_wait', 0.6)             # s to wait for the pose at a message's stamp
+        gp = lambda n: self.get_parameter(n).value  # noqa: E731
+        self.frame, self.base = gp('frame'), gp('base_frame')
+        self.res = gp('resolution')
+        self.n = int(round(gp('size') / self.res))
+        self.free_decay, self.occ_decay = gp('free_decay'), gp('occ_decay')
+        self.mark_range, self.min_far = gp('mark_range'), gp('min_points_far')
+        self.min_mark = gp('min_mark_range')
+        self.tf_wait = gp('tf_wait')
+        self.body = np.array([[x, y, 1.0] for x, y in [(1, 1), (1, -1), (-1, -1), (-1, 1)]]) * \
+            [gp('body_half_length'), gp('body_half_width'), 1.0]
+        self.t_free = np.full((self.n, self.n), -1e9, np.float64)
+        self.t_occ = np.full((self.n, self.n), -1e9, np.float64)
+        self.origin = None
+        self.pending, self.n_dropped = [], 0
+        self.tf_buf = Buffer()
+        self.tf_l = TransformListener(self.tf_buf, self)
+        self.create_subscription(PolygonStamped, '/perception/freespace', lambda m: self.enqueue('free', m), QOS)
+        self.create_subscription(PointCloud2, '/perception/obstacles', lambda m: self.enqueue('obs', m), QOS)
+        self.create_subscription(PointCloud2, '/perception/dynamic', lambda m: self.enqueue('obs', m), QOS)
+        self.pub = self.create_publisher(OccupancyGrid, '/local_map', 2)
+        self.create_timer(0.02, self.drain)
+        self.create_timer(1.0 / gp('publish_hz'), self.publish)
+        self.get_logger().info(f'local map {gp("size")} m @ {self.res} m in {self.frame}')
+
+    @staticmethod
+    def t_of(stamp):
+        return stamp.sec + 1e-9 * stamp.nanosec
+
+    def lookup(self, stamp):
+        """Pose at exactly `stamp` (never the latest instead: a stale pose while turning smears
+        obstacles sideways)."""
+        try:
+            return tf_to_mat(self.tf_buf.lookup_transform(self.frame, self.base, stamp))
+        except Exception:  # noqa: BLE001
+            return None
+
+    def enqueue(self, kind, msg):
+        self.pending.append((kind, msg))
+        self.drain()
+
+    def drain(self):
+        if not self.pending:
+            return
+        now = self.get_clock().now().nanoseconds * 1e-9
+        keep = []
+        for kind, msg in self.pending:
+            T = self.lookup(rclpy.time.Time.from_msg(msg.header.stamp))
+            if T is None:
+                if now - self.t_of(msg.header.stamp) < self.tf_wait:
+                    keep.append((kind, msg))
+                else:
+                    self.n_dropped += 1
+                    if self.n_dropped % 20 == 1:
+                        self.get_logger().warn(f'{self.n_dropped} perception messages dropped: no pose '
+                                               f'at their stamp within {self.tf_wait} s')
+                continue
+            (self.mark_free if kind == 'free' else self.mark_obs)(msg, T)
+        self.pending = keep
+
+    def recenter(self, x, y):
+        half = self.n * self.res / 2
+        if self.origin is None:
+            self.origin = np.array([x - half, y - half])
+            return
+        c = self.origin + half
+        if abs(x - c[0]) < half / 3 and abs(y - c[1]) < half / 3:
+            return
+        shift = np.round((np.array([x, y]) - c) / self.res).astype(int)
+        for arr in (self.t_free, self.t_occ):
+            rolled = np.roll(arr, (-shift[1], -shift[0]), axis=(0, 1))
+            if shift[1] > 0:
+                rolled[-shift[1]:, :] = -1e9
+            elif shift[1] < 0:
+                rolled[:-shift[1], :] = -1e9
+            if shift[0] > 0:
+                rolled[:, -shift[0]:] = -1e9
+            elif shift[0] < 0:
+                rolled[:, :-shift[0]] = -1e9
+            arr[:] = rolled
+        self.origin = self.origin + shift * self.res
+
+    def to_cells(self, xy):
+        return np.floor((xy - self.origin) / self.res).astype(np.int32)
+
+    def mark_free(self, msg, T):
+        self.recenter(T[0, 2], T[1, 2])
+        if len(msg.polygon.points) < 3:
+            return
+        pts = np.array([[p.x, p.y, 1.0] for p in msg.polygon.points])
+        cells = self.to_cells((pts @ T.T)[:, :2])
+        mask = np.zeros((self.n, self.n), np.uint8)
+        cv2.fillPoly(mask, [cells.reshape(-1, 1, 2)], 1)
+        t = self.t_of(msg.header.stamp)
+        # unknown -> free anywhere in the fan, but an OCCUPIED cell is cleared only well inside
+        # it (2 cells), so the corner of an obstacle on a bin edge is not erased
+        inner = cv2.erode(mask, np.ones((3, 3), np.uint8), iterations=2).astype(bool)
+        now_occ = (t - self.t_occ < self.occ_decay) & (self.t_occ >= self.t_free - 0.05)
+        upd = mask.astype(bool) & (inner | ~now_occ)
+        self.t_free[upd] = t
+
+    def mark_obs(self, msg, T):
+        if msg.width * msg.height == 0:
+            return
+        self.recenter(T[0, 2], T[1, 2])
+        raw = np.frombuffer(msg.data, np.uint8).reshape(-1, msg.point_step)
+        P = raw[:, :12].copy().view(np.float32).reshape(-1, 3)
+        rng = np.hypot(P[:, 0], P[:, 1])
+        keep = (rng < self.mark_range) & (rng > self.min_mark)
+        P, rng = P[keep], rng[keep]
+        xy = (np.c_[P[:, :2], np.ones(len(P))] @ T.T)[:, :2]
+        c = self.to_cells(xy)
+        ok = (c[:, 0] >= 0) & (c[:, 0] < self.n) & (c[:, 1] >= 0) & (c[:, 1] < self.n)
+        c, near = c[ok], (rng < 2.5)[ok]
+        flat = c[:, 1] * self.n + c[:, 0]
+        u, cnt = np.unique(flat, return_counts=True)
+        u = np.union1d(u[cnt >= self.min_far], np.unique(flat[near]))
+        self.t_occ.ravel()[u] = self.t_of(msg.header.stamp)
+
+    def mark_body(self, now):
+        try:
+            T = tf_to_mat(self.tf_buf.lookup_transform(self.frame, self.base, rclpy.time.Time()))
+        except Exception:  # noqa: BLE001
+            return
+        self.recenter(T[0, 2], T[1, 2])
+        cells = self.to_cells((self.body @ T.T)[:, :2])
+        mask = np.zeros((self.n, self.n), np.uint8)
+        cv2.fillPoly(mask, [cells.reshape(-1, 1, 2)], 1)
+        m = mask.astype(bool)
+        self.t_free[m] = np.maximum(self.t_free[m], now)
+
+    def publish(self):
+        now = self.get_clock().now().nanoseconds * 1e-9
+        self.mark_body(now)
+        if self.origin is None:
+            return
+        occ = (now - self.t_occ < self.occ_decay) & (self.t_occ >= self.t_free - 0.05)
+        free = (now - self.t_free < self.free_decay) & ~occ
+        data = np.full((self.n, self.n), -1, np.int8)
+        data[free] = 0
+        data[occ] = 100
+        m = OccupancyGrid()
+        m.header.frame_id = self.frame
+        m.header.stamp = self.get_clock().now().to_msg()
+        m.info.resolution = self.res
+        m.info.width = m.info.height = self.n
+        m.info.origin.position.x, m.info.origin.position.y = map(float, self.origin)
+        m.info.origin.orientation.w = 1.0
+        m.data = array.array('b', data.tobytes())
+        self.pub.publish(m)
+
+
+def main():
+    rclpy.init()
+    node = LocalMap()
+    try:
+        rclpy.spin(node)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        node.destroy_node()
+        rclpy.try_shutdown()
+
+
+if __name__ == '__main__':
+    main()

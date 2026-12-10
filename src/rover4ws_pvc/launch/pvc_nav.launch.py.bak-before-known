@@ -1,0 +1,152 @@
+"""PVC rover: one camera -> depth + objects -> RTAB-Map SLAM -> Nav2 -> safety -> ESP32.
+
+Real rover (stop rover-teleop first: sudo systemctl stop rover-teleop rover-camrec):
+    ros2 launch rover4ws_pvc pvc_nav.launch.py link:=wifi          # drives the motors
+    ros2 launch rover4ws_pvc pvc_nav.launch.py                     # link:=none - dry run, no motors
+Headless simulation (no camera, no rover - tests planning, recoveries, collisions):
+    ros2 launch rover4ws_pvc pvc_nav.launch.py sim:=true world:=clutter
+Goals:
+    ros2 run rover4ws_pvc go.py 2.0 0.5          # x forward, y left (m), in the map frame
+    ros2 topic pub --once /rover/estop std_msgs/Bool "{data: true}"
+
+Command chain: controller_server -> /cmd_vel_nav -> velocity_smoother -> /cmd_vel_smoothed
+  -> collision_monitor (slow zone) -> /cmd_vel_safe -> safety_gate (stale camera = stop,
+  close obstacle = no forward) -> /cmd_vel -> esp32_bridge (or pvc_sim)
+"""
+from launch import LaunchDescription
+from launch.actions import DeclareLaunchArgument, GroupAction, TimerAction
+from launch.conditions import IfCondition, UnlessCondition
+from launch.substitutions import Command, LaunchConfiguration, PathJoinSubstitution
+from launch_ros.actions import Node
+from launch_ros.parameter_descriptions import ParameterValue
+from launch_ros.substitutions import FindPackageShare
+
+
+def generate_launch_description():
+    cfg = LaunchConfiguration
+    pvc = FindPackageShare('rover4ws_pvc')
+    hw = FindPackageShare('rover4ws_hardware')
+    desc = FindPackageShare('rover4ws_description')
+    nav_params = PathJoinSubstitution([pvc, 'config', 'pvc_nav2.yaml'])
+    ekf_params = PathJoinSubstitution([pvc, 'config', 'ekf_pvc.yaml'])
+    sim = IfCondition(cfg('sim'))
+    real = UnlessCondition(cfg('sim'))
+    robot_description = ParameterValue(Command([
+        'xacro ', PathJoinSubstitution([desc, 'urdf', 'pvc_rover.urdf.xacro']), ' use_sim:=false',
+        ' cam_z:=', cfg('cam_z'), ' cam_pitch:=', cfg('cam_pitch')]), value_type=str)
+
+    to_nav = [('cmd_vel', 'cmd_vel_nav')]
+    nav_nodes = ['controller_server', 'planner_server', 'behavior_server', 'bt_navigator',
+                 'velocity_smoother', 'collision_monitor']
+    navigation = [
+        Node(package='nav2_controller', executable='controller_server', output='screen',
+             parameters=[nav_params], remappings=to_nav),
+        Node(package='nav2_planner', executable='planner_server', name='planner_server',
+             output='screen', parameters=[nav_params]),
+        Node(package='nav2_behaviors', executable='behavior_server', name='behavior_server',
+             output='screen', parameters=[nav_params], remappings=to_nav),
+        Node(package='nav2_bt_navigator', executable='bt_navigator', name='bt_navigator',
+             output='screen', parameters=[nav_params, {
+                 'default_nav_to_pose_bt_xml': PathJoinSubstitution([pvc, 'behavior_trees', 'pvc_navigate.xml']),
+                 'default_nav_through_poses_bt_xml': PathJoinSubstitution([pvc, 'behavior_trees', 'pvc_navigate.xml'])}]),
+        Node(package='nav2_velocity_smoother', executable='velocity_smoother', name='velocity_smoother',
+             output='screen', parameters=[nav_params],
+             remappings=[('cmd_vel', 'cmd_vel_nav'), ('cmd_vel_smoothed', 'cmd_vel_smoothed')]),
+        Node(package='nav2_collision_monitor', executable='collision_monitor', name='collision_monitor',
+             output='screen', parameters=[nav_params]),
+        Node(package='nav2_lifecycle_manager', executable='lifecycle_manager', name='lifecycle_manager_nav',
+             output='screen', parameters=[{'autostart': True, 'node_names': nav_nodes, 'bond_timeout': 0.0}]),
+        Node(package='rover4ws_navigation', executable='safety_gate.py', output='screen',
+             parameters=[{'perception_topic': '/perception/obstacles',
+                          'perception_timeout': 0.7,
+                          'forward_stop': True,
+                          'forward_stop_topics': ['/perception/obstacles', '/perception/dynamic'],
+                          'forward_stop_x': [0.40, 0.72],     # bumper at 0.38 m: stop within ~0.33 m
+                          'forward_stop_half_width': 0.36,
+                          'forward_stop_min_points': 6}]),
+        Node(package='rover4ws_rgb_navigation', executable='goal_manager.py', output='screen',
+             parameters=[{'max_heading_diff': 3.141592653589793, 'close_enough': 0.6,
+                          'snap_radius': 0.8}]),
+    ]
+
+    rtabmap_common = {
+        'frame_id': 'base_footprint', 'odom_frame_id': 'odom', 'wait_for_transform': 0.5,
+        'approx_sync': True, 'approx_sync_max_interval': 0.05, 'queue_size': 10, 'qos': 2,
+        'Reg/Force3DoF': 'true', 'Vis/MaxDepth': '4.0', 'Vis/MinInliers': '12',
+        'Vis/FeatureType': '8', 'Vis/MaxFeatures': '600', 'GFTT/MinDistance': '7',
+        'Vis/CorType': '0', 'Vis/EstimationType': '1',
+    }
+    rgbd_remap = [('rgb/image', '/camera/image_raw'), ('rgb/camera_info', '/perception/camera_info'),
+                  ('depth/image', '/perception/depth')]
+    slam = [
+        # visual odometry from camera + predicted depth (frame-to-map); TF is the EKF's job
+        Node(package='rtabmap_odom', executable='rgbd_odometry', name='rgbd_odometry', output='screen',
+             parameters=[{**rtabmap_common, 'publish_tf': False, 'publish_null_when_lost': False,
+                          'Odom/Strategy': '0', 'Odom/ResetCountdown': '1', 'OdomF2M/MaxSize': '1500',
+                          'Odom/KeyFrameThr': '0.4', 'approx_sync': False}],
+             remappings=rgbd_remap + [('odom', '/vo/odom')]),
+        # SLAM: loop closure + occupancy grid (from the perception clouds, ground already removed)
+        Node(package='rtabmap_slam', executable='rtabmap', name='rtabmap', output='screen',
+             arguments=['-d'] if True else [],
+             parameters=[{**rtabmap_common, 'subscribe_depth': True, 'subscribe_rgb': True,
+                          'subscribe_scan_cloud': True, 'map_always_update': True,
+                          'database_path': '~/rover_runs/rtabmap.db',
+                          'Rtabmap/DetectionRate': '1', 'RGBD/LinearUpdate': '0.10',
+                          'RGBD/AngularUpdate': '0.10', 'RGBD/OptimizeMaxError': '3.0',
+                          'Mem/STMSize': '20', 'Kp/MaxFeatures': '400',
+                          'Grid/Sensor': '0', 'Grid/RangeMax': '4.0', 'Grid/CellSize': '0.05',
+                          'Grid/MaxGroundHeight': '0.05', 'Grid/MaxObstacleHeight': '1.0',
+                          'Grid/NormalsSegmentation': 'false', 'Grid/RayTracing': 'true',
+                          'Grid/3D': 'false', 'Grid/FootprintLength': '0.8', 'Grid/FootprintWidth': '0.7'}],
+             remappings=rgbd_remap + [('odom', '/odometry/filtered'), ('scan_cloud', '/perception/points'),
+                                      ('map', '/map')]),
+    ]
+
+    return LaunchDescription([
+        DeclareLaunchArgument('sim', default_value='false'),
+        DeclareLaunchArgument('world', default_value='lane'),
+        DeclareLaunchArgument('link', default_value='none',
+                              description='none = dry run (no motors) | wifi | bt | auto'),
+        DeclareLaunchArgument('source', default_value='rtsp://10.42.0.50:554'),
+        DeclareLaunchArgument('cam_z', default_value='0.45'),
+        DeclareLaunchArgument('cam_pitch', default_value='0.23'),
+        DeclareLaunchArgument('camera_latency', default_value='0.40'),
+        DeclareLaunchArgument('slam', default_value='false',
+                              description='true = RTAB-Map SLAM map + VO (unreliable with this camera); false = ground VO, no map'),
+        DeclareLaunchArgument('rtsp_transport', default_value='udp', description='udp | tcp'),
+        DeclareLaunchArgument('imu', default_value='true',
+                              description='true = gyro yaw rate from the ESP32 MPU6500 into the EKF'),
+
+        Node(package='robot_state_publisher', executable='robot_state_publisher',
+             parameters=[{'robot_description': robot_description}]),
+        Node(package='robot_localization', executable='ekf_node', name='ekf_filter_node',
+             output='screen', parameters=[ekf_params]),
+
+        # ---------------- real rover
+        GroupAction(condition=real, actions=[
+            Node(package='rover4ws_hardware', executable='camera_node.py', name='camera', output='screen',
+                 parameters=[{'source': cfg('source'), 'rtsp_transport': cfg('rtsp_transport'),
+                              'capture_width': 640, 'capture_height': 360, 'width': 640, 'height': 360,
+                              'lens_file': PathJoinSubstitution([hw, 'config', 'amb82_lens.yaml']),
+                              'latency': ParameterValue(cfg('camera_latency'), value_type=float),
+                              'max_age': 0.3, 'rate': 30.0}]),
+            Node(package='rover4ws_perception', executable='perception_node.py', name='perception',
+                 output='screen', parameters=[{'input_width': 518, 'input_height': 294}]),
+            Node(package='rover4ws_hardware', executable='esp32_bridge.py', name='esp32_bridge',
+                 output='screen', parameters=[{'link': cfg('link'),
+                                               'imu': ParameterValue(cfg('imu'), value_type=bool)}]),
+            GroupAction(condition=IfCondition(cfg('slam')), actions=slam),
+            Node(package='rover4ws_perception', executable='ground_vo_node.py', name='ground_vo',
+                 output='screen', condition=UnlessCondition(cfg('slam'))),
+            # without SLAM: map = odom
+            Node(package='tf2_ros', executable='static_transform_publisher',
+                 condition=UnlessCondition(cfg('slam')),
+                 arguments=['--frame-id', 'map', '--child-frame-id', 'odom']),
+        ]),
+        # ---------------- simulation
+        Node(package='rover4ws_hardware', executable='pvc_sim.py', name='pvc_sim', output='screen',
+             condition=sim, parameters=[{'world': cfg('world'),
+                                         'imu': ParameterValue(cfg('imu'), value_type=bool)}]),
+
+        TimerAction(period=6.0, actions=navigation),
+    ])

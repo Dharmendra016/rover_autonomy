@@ -1,0 +1,155 @@
+Panels:
+  - Class: rviz_common/Displays
+    Name: Displays
+  - Class: rviz_common/Tool Properties
+    Name: Tool Properties
+Visualization Manager:
+  Class: ""
+  Displays:
+    # 2026-12-09: for the known-map stack (planner:=reactive default, or mppi). The old config
+    # showed RTAB-Map's /map and MPPI's local costmap, which do not exist in that stack.
+    - Class: rviz_default_plugins/Grid
+      Name: Grid (1 m)
+      Enabled: true
+      Cell Size: 1
+      Plane Cell Count: 30
+      Reference Frame: odom
+      Color: 90; 90; 90
+    - Class: rviz_default_plugins/Map
+      Name: Drivability map (/local_map)
+      Enabled: true
+      Topic:
+        Value: /local_map
+        Durability Policy: Volatile
+        Reliability Policy: Reliable
+      Color Scheme: map
+      Alpha: 0.75
+      Draw Behind: true
+    - Class: rviz_default_plugins/Map
+      Name: Global costmap (A* input)
+      Enabled: false
+      Topic:
+        Value: /global_costmap/costmap
+      Color Scheme: costmap
+      Alpha: 0.35
+    - Class: rviz_default_plugins/Map
+      Name: Local costmap (MPPI only)
+      Enabled: false
+      Topic:
+        Value: /local_costmap/costmap
+      Color Scheme: costmap
+      Alpha: 0.5
+    - Class: rviz_default_plugins/RobotModel
+      Name: Rover
+      Enabled: true
+      Description Topic:
+        Value: /robot_description
+      Alpha: 1
+    - Class: rviz_default_plugins/Path
+      Name: Global path (A*)
+      Enabled: true
+      Topic:
+        Value: /plan
+      Color: 25; 120; 255
+      Line Style: Billboards
+      Line Width: 0.05
+    - Class: rviz_default_plugins/Path
+      Name: Path being followed
+      Enabled: false
+      Topic:
+        Value: /navigator/path
+      Color: 0; 220; 120
+      Line Style: Lines
+    - Class: rviz_default_plugins/MarkerArray
+      Name: Local planner candidates (headings + arcs)
+      Enabled: true
+      Topic:
+        Value: /navigator/candidates_markers
+    - Class: rviz_default_plugins/MarkerArray
+      Name: Chosen direction + carrot
+      Enabled: true
+      Topic:
+        Value: /navigator/arrow
+    - Class: rviz_default_plugins/MarkerArray
+      Name: MPPI rollouts (planner:=mppi)
+      Enabled: true
+      Topic:
+        Value: /trajectories
+    - Class: rviz_default_plugins/PointCloud2
+      Name: Obstacles (camera)
+      Enabled: true
+      Topic:
+        Value: /perception/obstacles
+        Reliability Policy: Best Effort
+      Style: Points
+      Size (Pixels): 3
+      Color Transformer: FlatColor
+      Color: 255; 40; 40
+      Decay Time: 0
+    - Class: rviz_default_plugins/PointCloud2
+      Name: Ground (camera)
+      Enabled: false
+      Topic:
+        Value: /perception/ground
+        Reliability Policy: Best Effort
+      Style: Points
+      Size (Pixels): 1
+      Color Transformer: FlatColor
+      Color: 60; 200; 60
+      Decay Time: 0
+    - Class: rviz_default_plugins/PointCloud2
+      Name: People / vehicles
+      Enabled: true
+      Topic:
+        Value: /perception/dynamic
+        Reliability Policy: Best Effort
+      Style: Points
+      Size (Pixels): 4
+      Color Transformer: FlatColor
+      Color: 255; 140; 0
+    - Class: rviz_default_plugins/MarkerArray
+      Name: Object labels
+      Enabled: true
+      Topic:
+        Value: /perception/object_markers
+    - Class: rviz_default_plugins/Polygon
+      Name: Camera free space
+      Enabled: true
+      Topic:
+        Value: /perception/freespace
+        Reliability Policy: Best Effort
+      Color: 120; 255; 120
+    - Class: rviz_default_plugins/Image
+      Name: Camera (objects + distances)
+      Enabled: true
+      Topic:
+        Value: /perception/annotated
+        Reliability Policy: Best Effort
+      Normalize Range: true
+  Enabled: true
+  Global Options:
+    Background Color: 30; 30; 34
+    Fixed Frame: map
+    Frame Rate: 8
+  Tools:
+    - Class: rviz_default_plugins/Interact
+    - Class: rviz_default_plugins/MoveCamera
+    - Class: rviz_default_plugins/Measure
+      Line color: 128; 128; 0
+    # "2D Goal Pose" (or press g): click the goal on the map, drag for the direction
+    - Class: rviz_default_plugins/SetGoal
+      Topic:
+        Value: /goal_pose_rviz
+  Views:
+    Current:
+      Class: rviz_default_plugins/TopDownOrtho
+      Name: Current View
+      Scale: 70
+      X: 1.5
+      Y: 0
+      Target Frame: base_footprint
+Window Geometry:
+  Width: 1360
+  Height: 740
+  Displays:
+    collapsed: false

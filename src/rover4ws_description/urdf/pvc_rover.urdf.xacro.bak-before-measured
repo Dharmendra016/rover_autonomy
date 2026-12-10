@@ -1,0 +1,170 @@
+<?xml version="1.0"?>
+<!--
+  aisense PVC rover (code in ~/aisense/rover on the Jetson) - SKID STEER.
+  4 wheels on 45 degree PVC legs, each with its own gear motor; left pair and right pair are
+  driven together by the ESP32 (esp32/bt_rc_car: "M<left>,<right>", PWM -255..255).
+  Sensors on the real robot - one camera (USB webcam on the front edge of the deck, or the CCTV).
+  No wheel encoders. MPU6500 IMU on the ESP32 (2026-12-02): esp32_bridge levels it and publishes in
+  base_footprint, so imu_link below is not used by the real rover.
+
+  Dimensions from side-view-dimensioned.png / three-quarter-view-dimensioned.png
+  (16 in square top frame, 5 in wheels, 25 in across the wheels, 30 in front to rear).
+  Values marked MEASURE are estimates - measure the robot (docs/12) and update them.
+-->
+<robot xmlns:xacro="http://www.ros.org/wiki/xacro" name="pvc_rover">
+
+  <xacro:arg name="use_sim" default="false"/>
+  <xacro:arg name="gt_depth" default="false"/>
+  <!-- measured lens height (user, 2026-11-19: ~45 cm) and initial tilt guess; perception refines tilt -->
+  <xacro:arg name="cam_z" default="0.45"/>
+  <xacro:arg name="cam_pitch" default="0.23"/>
+  <xacro:property name="sim" value="$(arg use_sim)"/>
+
+  <xacro:property name="inch" value="0.0254"/>
+  <xacro:property name="wheel_radius" value="${2.5 * inch}"/>        <!-- 5 in tyres -->
+  <xacro:property name="wheel_width" value="${2.0 * inch}"/>         <!-- MEASURE -->
+  <xacro:property name="track" value="${23.0 * inch}"/>              <!-- 25 in outer - one tyre width, MEASURE -->
+  <xacro:property name="wheelbase" value="${28.0 * inch}"/>          <!-- 30 in outer - tyre, MEASURE -->
+  <xacro:property name="frame_size" value="${16.0 * inch}"/>         <!-- top PVC square -->
+  <xacro:property name="deck_height" value="0.34"/>                  <!-- deck top above ground, MEASURE -->
+  <xacro:property name="pipe_r" value="0.0135"/>
+  <xacro:property name="mass_body" value="6.0"/>                     <!-- incl. battery, MEASURE -->
+  <xacro:property name="mass_wheel" value="0.35"/>
+  <!-- camera: webcam clipped to the front edge of the deck, looking forward and a bit down -->
+  <xacro:property name="cam_x" value="${frame_size / 2 + 0.02}"/>    <!-- MEASURE -->
+  <xacro:property name="cam_z" value="$(arg cam_z)"/>                <!-- lens height above ground -->
+  <xacro:property name="cam_pitch" value="$(arg cam_pitch)"/>        <!-- down tilt, auto-refined -->
+  <xacro:property name="cam_hfov" value="1.22"/>                     <!-- ~70 deg webcam, calibrate -->
+
+  <material name="pvc"><color rgba="0.93 0.90 0.82 1"/></material>
+  <material name="deck"><color rgba="0.85 0.12 0.25 1"/></material>
+  <material name="tyre"><color rgba="0.08 0.08 0.08 1"/></material>
+  <material name="hub"><color rgba="0.1 0.3 0.9 1"/></material>
+  <material name="cam"><color rgba="0.1 0.1 0.1 1"/></material>
+
+  <xacro:macro name="box_inertia" params="m x y z">
+    <inertial><mass value="${m}"/>
+      <inertia ixx="${m*(y*y+z*z)/12}" ixy="0" ixz="0" iyy="${m*(x*x+z*z)/12}" iyz="0" izz="${m*(x*x+y*y)/12}"/>
+    </inertial>
+  </xacro:macro>
+
+  <link name="base_footprint"/>
+  <joint name="base_joint" type="fixed">
+    <parent link="base_footprint"/><child link="base_link"/>
+    <origin xyz="0 0 ${wheel_radius}"/>
+  </joint>
+
+  <!-- body: deck + top frame + legs (visual), one box for collision -->
+  <link name="base_link">
+    <visual>
+      <origin xyz="0 0 ${deck_height - wheel_radius - 0.006}"/>
+      <geometry><box size="${frame_size} ${frame_size} 0.012"/></geometry><material name="deck"/>
+    </visual>
+    <xacro:macro name="leg" params="sx sy">
+      <visual>
+        <origin xyz="${sx * (frame_size/2 + wheelbase/2) / 2} ${sy * track / 2 * 0.98} ${(deck_height - wheel_radius) / 2}"
+                rpy="0 ${-sx * 0.785} 0"/>
+        <geometry><cylinder radius="${pipe_r}" length="${(deck_height - wheel_radius) * 1.41}"/></geometry>
+        <material name="pvc"/>
+      </visual>
+    </xacro:macro>
+    <xacro:leg sx="1" sy="1"/><xacro:leg sx="1" sy="-1"/><xacro:leg sx="-1" sy="1"/><xacro:leg sx="-1" sy="-1"/>
+    <visual>
+      <origin xyz="0 0 ${deck_height - wheel_radius - 0.03}"/>
+      <geometry><box size="${frame_size + 0.04} ${track * 0.98} 0.03"/></geometry><material name="pvc"/>
+    </visual>
+    <collision>
+      <origin xyz="0 0 ${deck_height - wheel_radius - 0.03}"/>
+      <geometry><box size="${frame_size + 0.04} ${frame_size + 0.04} 0.07"/></geometry>
+    </collision>
+    <inertial>
+      <origin xyz="0 0 ${deck_height - wheel_radius - 0.05}"/><mass value="${mass_body}"/>
+      <inertia ixx="0.3" ixy="0" ixz="0" iyy="0.3" iyz="0" izz="0.4"/>
+    </inertial>
+  </link>
+
+  <xacro:macro name="wheel" params="name x y">
+    <!-- continuous in simulation; fixed on the real robot (no encoders report wheel angles) -->
+    <joint name="${name}_wheel_joint" type="${'continuous' if sim else 'fixed'}">
+      <parent link="base_link"/><child link="${name}_wheel_link"/>
+      <origin xyz="${x} ${y} 0" rpy="${-pi/2} 0 0"/><axis xyz="0 0 1"/>
+    </joint>
+    <link name="${name}_wheel_link">
+      <visual><geometry><cylinder radius="${wheel_radius}" length="${wheel_width}"/></geometry><material name="tyre"/></visual>
+      <visual><origin xyz="0 0 ${wheel_width/2}"/><geometry><cylinder radius="${wheel_radius*0.5}" length="0.004"/></geometry><material name="hub"/></visual>
+      <collision><geometry><cylinder radius="${wheel_radius}" length="${wheel_width}"/></geometry></collision>
+      <inertial><mass value="${mass_wheel}"/>
+        <inertia ixx="${mass_wheel*(3*wheel_radius*wheel_radius+wheel_width*wheel_width)/12}" ixy="0" ixz="0"
+                 iyy="${mass_wheel*(3*wheel_radius*wheel_radius+wheel_width*wheel_width)/12}" iyz="0"
+                 izz="${mass_wheel*wheel_radius*wheel_radius/2}"/></inertial>
+    </link>
+    <!-- Anisotropic tyre friction, like real tyres: low sideways (mu1 along fdir1 = the wheel axis),
+         high in the rolling direction (mu2). With equal friction a skid-steer body that is longer
+         (0.71 m) than wide (0.58 m) cannot turn on the spot at all - it did not, in testing. -->
+    <gazebo reference="${name}_wheel_link">
+      <mu1>0.3</mu1><mu2>1.0</mu2><fdir1>0 0 1</fdir1><kp>1e6</kp><kd>100</kd><minDepth>0.001</minDepth>
+      <material>Gazebo/Black</material>
+    </gazebo>
+  </xacro:macro>
+  <xacro:wheel name="fl" x="${wheelbase/2}" y="${track/2}"/>
+  <xacro:wheel name="fr" x="${wheelbase/2}" y="${-track/2}"/>
+  <xacro:wheel name="rl" x="${-wheelbase/2}" y="${track/2}"/>
+  <xacro:wheel name="rr" x="${-wheelbase/2}" y="${-track/2}"/>
+
+  <!-- camera -->
+  <joint name="camera_joint" type="fixed">
+    <parent link="base_link"/><child link="camera_link"/>
+    <origin xyz="${cam_x} 0 ${cam_z - wheel_radius}" rpy="0 ${cam_pitch} 0"/>
+  </joint>
+  <link name="camera_link">
+    <visual><origin xyz="-0.015 0 0"/><geometry><box size="0.03 0.09 0.03"/></geometry><material name="cam"/></visual>
+    <inertial><mass value="0.08"/><inertia ixx="1e-4" ixy="0" ixz="0" iyy="1e-4" iyz="0" izz="1e-4"/></inertial>
+  </link>
+  <joint name="camera_optical_joint" type="fixed">
+    <parent link="camera_link"/><child link="camera_optical_frame"/>
+    <origin xyz="0 0 0" rpy="${-pi/2} 0 ${-pi/2}"/>
+  </joint>
+  <link name="camera_optical_frame"/>
+
+  <!-- IMU / GPS mount points (simulation only; the real IMU is published in base_footprint) -->
+  <joint name="imu_joint" type="fixed">
+    <parent link="base_link"/><child link="imu_link"/>
+    <origin xyz="0 0 ${deck_height - wheel_radius + 0.01}"/>
+  </joint>
+  <link name="imu_link">
+    <inertial><mass value="0.01"/><inertia ixx="1e-6" ixy="0" ixz="0" iyy="1e-6" iyz="0" izz="1e-6"/></inertial>
+  </link>
+  <joint name="gps_joint" type="fixed">
+    <parent link="base_link"/><child link="gps_link"/>
+    <origin xyz="-0.1 0 ${deck_height - wheel_radius + 0.02}"/>
+  </joint>
+  <link name="gps_link">
+    <inertial><mass value="0.01"/><inertia ixx="1e-6" ixy="0" ixz="0" iyy="1e-6" iyz="0" izz="1e-6"/></inertial>
+  </link>
+
+  <!-- ===================== Simulation ===================== -->
+  <xacro:if value="$(arg use_sim)">
+    <xacro:include filename="$(find rover4ws_description)/urdf/sensors.gazebo.xacro"/>
+    <gazebo>
+      <!-- skid steer: both wheels of a side get the same speed, like the ESP32's two PWM channels.
+           No odometry is used from it (the real robot has no encoders). -->
+      <plugin name="skid_drive" filename="libgazebo_ros_diff_drive.so">
+        <ros><remapping>odom:=sim/wheel_odom_unused</remapping></ros>
+        <num_wheel_pairs>2</num_wheel_pairs>
+        <left_joint>fl_wheel_joint</left_joint><right_joint>fr_wheel_joint</right_joint>
+        <left_joint>rl_wheel_joint</left_joint><right_joint>rr_wheel_joint</right_joint>
+        <wheel_separation>${track}</wheel_separation><wheel_separation>${track}</wheel_separation>
+        <wheel_diameter>${2*wheel_radius}</wheel_diameter><wheel_diameter>${2*wheel_radius}</wheel_diameter>
+        <max_wheel_torque>20</max_wheel_torque>
+        <max_wheel_acceleration>3.0</max_wheel_acceleration>
+        <command_topic>cmd_vel</command_topic>
+        <publish_odom>false</publish_odom>
+        <publish_odom_tf>false</publish_odom_tf>
+        <publish_wheel_tf>true</publish_wheel_tf>
+        <odometry_frame>sim_odom</odometry_frame>
+        <robot_base_frame>base_footprint</robot_base_frame>
+      </plugin>
+    </gazebo>
+  </xacro:if>
+
+</robot>

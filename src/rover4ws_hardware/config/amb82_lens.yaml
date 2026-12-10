@@ -1,0 +1,12 @@
+# AMB82 Mini rover camera, 640x360 stream. Self-calibrated 2026-11-19 from the rover's own motion
+# (tools/selfcal_focal_mc.py: essential-matrix self-calibration over 113 frame pairs; checked by eye:
+# cabinet/door edges straight after undistortion). No checkerboard.
+#   division model, pixel units, centre = image centre:  x_u = c + (x_d - c) / (1 + lambda * r_d^2)
+#   focal length f_in in undistorted pixels (same scale as the input at the centre)
+# camera_node remaps to an ideal pinhole image of the same size with focal length f_out.
+image_width: 640
+image_height: 360
+lambda: -2.75e-6
+f_in: 390.0
+f_out: 330.0           # output pinhole: HFOV 88 deg, VFOV 57 deg (corners stay inside the sensor)
+confidence: "f +/-10%, lambda +/-20% - flat cost valley; re-run selfcal with a slow straight drive for better data"
